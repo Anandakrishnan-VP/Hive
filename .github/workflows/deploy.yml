@@ -32,8 +32,9 @@ jobs:
         env:
           ENVIRONMENT: development
           GROQ_API_KEY: test-groq-key
+          PYTHONPATH: .
         run: |
-          pytest backend/tests -v
+          python -m pytest backend/tests -v
 
   frontend-check:
     runs-on: ubuntu-latest
