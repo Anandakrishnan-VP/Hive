@@ -64,7 +64,8 @@ def supervisor(state: AgentState, config: RunnableConfig = None) -> dict:
             log_debug(f"supervisor: updated task description to: {updated_task}")
             
     # Include existing plan if present
-    plan_str = f"Current Plan: {state.get('task_plan', [])}\n" if state.get("task_plan") else ""
+    import json
+    plan_str = f"Current Plan: {json.dumps(state.get('task_plan', []))}\n" if state.get("task_plan") else ""
     
     prompt = (
         f"Original User Goal: {updated_task}\n\n"
@@ -104,13 +105,20 @@ def supervisor(state: AgentState, config: RunnableConfig = None) -> dict:
             text = text[:-3]
         text = text.strip()
         
-        data = json.loads(text)
+        try:
+            data = json.loads(text)
+        except Exception as json_err:
+            try:
+                import ast
+                # Fallback to python AST evaluation for robust handling of single-quoted strings
+                python_text = text.replace("true", "True").replace("false", "False").replace("null", "None")
+                data = ast.literal_eval(python_text)
+            except Exception:
+                raise json_err
+                
         next_agent = data.get("next_agent", "END")
         task_plan = data.get("task_plan", state.get("task_plan", []))
         instruction = data.get("instruction", "")
-        
-        print(f"[SUPERVISOR] Raw LLM Response: {text}")
-        print(f"[SUPERVISOR] Decision: next_agent={next_agent}, instruction='{instruction}', plan={task_plan}")
         
         # Update supervisor instruction in agent_outputs so workers can read it
         updated_outputs = dict(agent_outputs)
@@ -136,10 +144,6 @@ def supervisor(state: AgentState, config: RunnableConfig = None) -> dict:
         }
         
     except Exception as e:
-        print(f"[SUPERVISOR ERROR] Failed to make/parse decision: {str(e)}")
-        import traceback
-        traceback.print_exc()
-        
         error_log = list(state.get("error_log", []))
         error_log.append(f"Supervisor failed to parse decision: {str(e)}")
         # Force route to END on parsing error to prevent infinite loops

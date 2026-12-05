@@ -14,13 +14,19 @@ def get_llm(agent_name: Optional[str] = None, temperature: float = 0.1):
         model_name = getattr(settings, agent_key, settings.MODEL_NAME)
         
     # 2. Parse provider and actual model
+    # Only strip leading prefix when it matches a configured provider, so Groq model IDs
+    # that contain a slash (e.g. 'openai/gpt-oss-120b', 'qwen/qwen3.8-27b') still resolve cleanly.
     provider = "groq"
     actual_model = model_name
-    
+    known_providers = {"groq", "gemini", "google", "cerebras"}
+
     if "/" in model_name:
-        parts = model_name.split("/", 1)
-        provider = parts[0].lower()
-        actual_model = parts[1]
+        prefix, rest = model_name.split("/", 1)
+        if prefix.lower() in known_providers:
+            provider = prefix.lower()
+            actual_model = rest
+        elif "gemini" in model_name.lower():
+            provider = "gemini"
     elif "gemini" in model_name.lower():
         provider = "gemini"
 
@@ -59,6 +65,25 @@ def get_llm(agent_name: Optional[str] = None, temperature: float = 0.1):
         return ChatGoogleGenerativeAI(
             model=actual_model,
             api_key=api_key,
+            temperature=temperature
+        )
+    elif provider == "cerebras":
+        api_key = settings.CEREBRAS_API_KEY or os.environ.get("CEREBRAS_API_KEY")
+        if not api_key:
+            raise ValueError(
+                f"CEREBRAS_API_KEY is missing. Required for agent '{agent_name or 'default'}' ({model_name})."
+            )
+        try:
+            from langchain_openai import ChatOpenAI
+        except ImportError:
+            raise ImportError(
+                "The 'langchain-openai' package is required to use Cerebras API. "
+                "Please run: pip install langchain-openai"
+            )
+        return ChatOpenAI(
+            model=actual_model,
+            api_key=api_key,
+            base_url="https://api.cerebras.ai/v1",
             temperature=temperature
         )
     else:

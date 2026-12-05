@@ -54,7 +54,15 @@ def critic(state: AgentState) -> dict:
         text = text.strip()
         
         # Validate JSON format
-        data = json.loads(text)
+        try:
+            data = json.loads(text)
+        except Exception as json_err:
+            try:
+                import ast
+                python_text = text.replace("true", "True").replace("false", "False").replace("null", "None")
+                data = ast.literal_eval(python_text)
+            except Exception:
+                raise json_err
         
         # Force correct 'passed' boolean based on score
         score = data.get("score", 0)

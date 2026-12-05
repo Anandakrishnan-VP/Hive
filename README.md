@@ -49,10 +49,10 @@ graph TD
 ### Prerequisites
 - Python 3.11 or 3.12
 - Node.js 18+ and npm
-- **Groq API Key** (for Supervisor, Writer, and Critic)
-- **Google Gemini API Key** (for Researcher and Coder)
+- **Groq API Key** (default provider for all agents)
 - **Tavily Search API Key** (for web research)
 - **E2B API Key** (for isolated code interpreter sandbox)
+- *(Optional)* **Google Gemini API Key** or **Cerebras API Key** if overriding agents to `gemini/...` or `cerebras/...`
 
 ### Setup Configurations
 
@@ -69,23 +69,24 @@ graph TD
    ```
    Fill in the required keys in `backend/.env`:
    * `GROQ_API_KEY`
-   * `GEMINI_API_KEY`
    * `TAVILY_API_KEY`
    * `E2B_API_KEY`
+   * `GEMINI_API_KEY` *(Optional)*
    * `ENVIRONMENT` (Set to `"production"` to enable strict validation checks, or `"development"` for local runs)
    * `ALLOWED_ORIGINS` (Optional comma-separated list of CORS-allowed origins)
 
 3. **Customize Models (Optional)**:
-   By default, Hive routes:
-   * Supervisor, Writer, and Critic -> Groq (`llama-3.3-70b-versatile`, `llama-3.1-8b-instant`)
-   * Researcher and Coder -> Google Gemini (`gemini-2.5-flash`)
+   By default, Hive routes all agents through Groq:
+   * Supervisor, Coder, and Writer -> `groq/openai/gpt-oss-120b`
+   * Researcher -> `groq/qwen/qwen3.8-27b`
+   * Critic -> `groq/openai/gpt-oss-20b`
    
    You can customize these mappings by overriding the following variables in `backend/.env`:
-   * `SUPERVISOR_MODEL` (e.g. `groq/llama-3.3-70b-versatile`)
-   * `RESEARCHER_MODEL` (e.g. `gemini/gemini-2.5-flash`)
-   * `CODER_MODEL` (e.g. `gemini/gemini-2.5-flash`)
-   * `WRITER_MODEL` (e.g. `groq/llama-3.3-70b-versatile`)
-   * `CRITIC_MODEL` (e.g. `groq/llama-3.1-8b-instant`)
+   * `SUPERVISOR_MODEL` (e.g. `groq/openai/gpt-oss-120b`)
+   * `RESEARCHER_MODEL` (e.g. `groq/qwen/qwen3.8-27b`)
+   * `CODER_MODEL` (e.g. `groq/openai/gpt-oss-120b`)
+   * `WRITER_MODEL` (e.g. `groq/openai/gpt-oss-120b`)
+   * `CRITIC_MODEL` (e.g. `groq/openai/gpt-oss-20b`)
 
 4. **Database Migrations**:
    When using a PostgreSQL database (like Supabase) in development or production, apply the migrations before running:

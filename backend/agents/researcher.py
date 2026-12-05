@@ -71,6 +71,15 @@ def researcher(state: AgentState) -> dict:
                 # Append tool response
                 messages.append(ToolMessage(content=result, tool_call_id=tool_id))
                 
+        # If the last message is a ToolMessage, invoke the model one final time to synthesize the final response
+        if messages and isinstance(messages[-1], ToolMessage):
+            messages.append(HumanMessage(content=
+                "You have executed the tools. Now, synthesize the results and return the final JSON response "
+                "in the required format (with findings, sources, confidence keys). Do not call any more tools."
+            ))
+            response = llm.invoke(messages)
+            messages.append(response)
+            
         final_text = messages[-1].content if messages else ""
         
         # Clean up any potential markdown formatting in JSON

@@ -15,14 +15,15 @@ class Settings(BaseSettings):
     # LLM configuration
     GROQ_API_KEY: Optional[str] = None
     GEMINI_API_KEY: Optional[str] = None
-    MODEL_NAME: str = "llama-3.3-70b-versatile"
+    CEREBRAS_API_KEY: Optional[str] = None
+    MODEL_NAME: str = "groq/openai/gpt-oss-120b"
     
     # Agent-specific models
-    SUPERVISOR_MODEL: str = "groq/llama-3.3-70b-versatile"
-    RESEARCHER_MODEL: str = "gemini/gemini-2.5-flash"
-    CODER_MODEL: str = "gemini/gemini-2.5-flash"
-    WRITER_MODEL: str = "groq/llama-3.3-70b-versatile"
-    CRITIC_MODEL: str = "groq/llama-3.1-8b-instant"
+    SUPERVISOR_MODEL: str = "groq/openai/gpt-oss-120b"
+    RESEARCHER_MODEL: str = "groq/qwen/qwen3.8-27b"
+    CODER_MODEL: str = "groq/openai/gpt-oss-120b"
+    WRITER_MODEL: str = "groq/openai/gpt-oss-120b"
+    CRITIC_MODEL: str = "groq/openai/gpt-oss-20b"
     
     # Tool keys
     TAVILY_API_KEY: Optional[str] = None
