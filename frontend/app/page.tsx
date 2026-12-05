@@ -89,7 +89,7 @@ export default function MainPage() {
     }
   };
 
-  const fetchRateLimitStatus = useCallback(async () => {
+  const fetchRateLimitStatus = useCallback(async (showModalIfLimited = true) => {
     if (!session?.access_token) return;
     try {
       const res = await fetch(`${apiUrl}/api/rate-limit-status`, {
@@ -99,7 +99,7 @@ export default function MainPage() {
         const data = await res.json();
         setRateLimited(data.rate_limited);
         setRateLimitResetTime(data.reset_at || null);
-        if (data.rate_limited && user?.id === "guest_user") {
+        if (showModalIfLimited && data.rate_limited && user?.id === "guest_user") {
           setShowGuestLimitModal(true);
         }
       }
@@ -193,12 +193,12 @@ export default function MainPage() {
 
   useEffect(() => {
     if (session?.access_token) {
-      fetchRateLimitStatus();
+      fetchRateLimitStatus(!selectedRunId);
     } else {
       setRateLimited(false);
       setRateLimitResetTime(null);
     }
-  }, [session, fetchRateLimitStatus]);
+  }, [session, selectedRunId, fetchRateLimitStatus]);
 
   useEffect(() => {
     if (selectedRunId && socket.status !== "idle") {
@@ -299,7 +299,8 @@ export default function MainPage() {
       setActiveTab("terminal");
 
       await fetchRuns(true);
-      fetchRateLimitStatus();
+      // Silently update rate-limit state without interrupting the active run with a modal
+      fetchRateLimitStatus(false);
     } catch (err: any) {
       console.error(err);
       audioManager.playAlert();
@@ -316,6 +317,9 @@ export default function MainPage() {
     setSelectedRunId(null);
     socket.reset();
     setActiveTab("terminal");
+    if (rateLimited && user?.id === "guest_user") {
+      setShowGuestLimitModal(true);
+    }
   };
 
   const handleDeleteRun = async (e: React.MouseEvent, runId: string) => {
