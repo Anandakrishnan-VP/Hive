@@ -7,15 +7,15 @@ sdk: docker
 app_port: 7860
 ---
 
-# Hive: Multi-Agent AI System
+# Hive: Autonomous Multi-Agent AI System
 
-Hive is an advanced, autonomous multi-agent research and coding orchestrator built using **LangGraph**, **FastAPI**, and **Next.js 16**. It leverages a central supervisor agent to dynamically plan, route, and execute complex technical research tasks.
+Hive is a production-hardened multi-agent research and coding orchestrator built with **LangGraph**, **FastAPI**, **PostgreSQL (Supabase)**, and **Next.js 16**. It coordinates five specialized AI agents over real-time WebSockets with sandboxed Python execution, live web search, human-in-the-loop mid-run steering, and automated quality gates.
 
 ---
 
 ## 🏗️ System Architecture
 
-Hive uses a hub-and-spoke supervisor routing topology where all worker agents report outputs back to the supervisor to coordinate the next steps.
+Hive uses a **hub-and-spoke supervisor topology** backed by Pydantic structured contracts, rolling context compaction, and multi-provider LLM failover.
 
 ```mermaid
 graph TD
@@ -24,23 +24,52 @@ graph TD
     Supervisor -->|route_next| Coder[Coder Agent]
     Supervisor -->|route_next| Writer[Writer Agent]
     Supervisor -->|route_next| CRITIC[Critic Agent]
-    
-    Researcher -->|return output| Supervisor
-    Coder -->|return output| Supervisor
-    Writer -->|return output| Supervisor
-    
+
+    Researcher -->|findings + sources| Supervisor
+    Coder -->|verified code + output| Supervisor
+    Writer -->|markdown draft| Supervisor
+
     CRITIC --> CriticGate{Critic Gate}
     CriticGate -->|score < 7 & retries < 2| Writer
     CriticGate -->|score >= 7 or max retries| END((Finish))
 ```
 
 ### Specialist Agents & Tools
+1. **Supervisor** (`groq/openai/gpt-oss-120b`): Plans execution steps, routes between specialists, and incorporates mid-run human steering instructions.
+2. **Researcher** (`groq/qwen/qwen3.8-27b`): Queries **Tavily Search** (`include_answer=True`, bounded top results) with rolling `ToolMessage` compaction to prevent token-limit overflows.
+3. **Coder** (`groq/openai/gpt-oss-120b`): Writes and verifies Python scripts inside an isolated **E2B Code Interpreter** sandbox.
+4. **Writer** (`groq/openai/gpt-oss-120b`): Compiles research and verified code outputs—plus Critic revision notes on retries—into structured Markdown reports.
+5. **Critic** (`groq/openai/gpt-oss-20b`): Scores drafts (`1–10`) against task requirements via validated `CriticReview` schemas and routes failed drafts back to `Writer` with actionable fixes.
 
-1. **Supervisor**: Determines the task plan, delegates subtasks, and dynamically routes traffic.
-2. **Researcher**: Searches the web using the **Tavily Search API** to fetch up-to-date documentation and code samples.
-3. **Coder**: Writes Python scripts and runs them inside an isolated virtual sandbox using **E2B Code Interpreter** to verify execution.
-4. **Writer**: Synthesizes the researcher and coder's outputs into a structured, publication-ready markdown report.
-5. **Critic**: Evaluates the writer's report draft against the original requirements, loops back to the writer if it fails quality gates, or finishes execution.
+### Resilience, Security & Observability
+* **Automatic Failover Chain (`backend/llm.py`)**: Routes normal workloads through separate Groq model buckets (`openai/gpt-oss-120b`, `qwen/qwen3.8-27b`, `openai/gpt-oss-20b`) and automatically fails over to a secondary Groq bucket or `gemini-2.5-flash` (when `GEMINI_API_KEY` is present) on `413`/`429` errors.
+* **Security & Rate Limiting**: Supabase JWKS JWT verification (with TTL refresh on key rotation), proxy-aware `X-Forwarded-For` / `CF-Connecting-IP` guest rate limiting, strict per-owner isolation across HTTP & WebSocket endpoints, and Pydantic input bounds.
+* **Telemetry & Export**: Tracks cumulative `input_tokens`, `output_tokens`, and estimated USD cost (`TaskRun.token_cost_usd`), and supports 1-click Markdown report download (`hive-report-*.md`).
+
+---
+
+## 📁 Project Structure
+
+```text
+hive/
+├── backend/
+│   ├── agents/          # Supervisor, Researcher, Coder, Writer, Critic, State, Feedback Store
+│   ├── api/             # FastAPI app, Auth (JWKS), Rate-limited Routes, WebSocket Manager
+│   ├── core/            # Structured logging
+│   ├── db/              # SQLAlchemy models (TaskRun, GuestQuery)
+│   ├── graph/           # LangGraph StateGraph builder & Postgres checkpointer
+│   ├── schemas/         # Pydantic agent output contracts
+│   ├── tools/           # Tavily web search & E2B Python sandbox
+│   ├── utils/           # Shared JSON/literal parser & token usage accumulator
+│   └── tests/           # Pytest unit & API security test suite
+├── frontend/
+│   ├── app/             # Next.js 16 App Router pages
+│   ├── components/      # AgentGraph, AgentTerminal, HumanInterrupt, dashboard/*
+│   ├── hooks/           # useAuth & useAgentSocket
+│   └── types/           # TypeScript domain models
+├── Dockerfile           # Hugging Face Spaces container (port 7860)
+└── docker-compose.yml   # Local full-stack orchestration (Frontend + Backend + Postgres)
+```
 
 ---
 
@@ -48,11 +77,11 @@ graph TD
 
 ### Prerequisites
 - Python 3.11 or 3.12
-- Node.js 18+ and npm
+- Node.js 20+ and npm
 - **Groq API Key** (default provider for all agents)
 - **Tavily Search API Key** (for web research)
 - **E2B API Key** (for isolated code interpreter sandbox)
-- *(Optional)* **Google Gemini API Key** or **Cerebras API Key** if overriding agents to `gemini/...` or `cerebras/...`
+- *(Optional)* **Google Gemini API Key** (emergency fallback) or **Cerebras API Key**
 
 ### Setup Configurations
 
@@ -63,48 +92,33 @@ graph TD
    ```
 
 2. **Configure Environment Variables**:
-   Copy `.env.example` in `backend/` and rename it to `.env`:
+   Copy `backend/.env.example` to `backend/.env` and fill in your keys:
    ```bash
    cp backend/.env.example backend/.env
    ```
-   Fill in the required keys in `backend/.env`:
-   * `GROQ_API_KEY`
-   * `TAVILY_API_KEY`
-   * `E2B_API_KEY`
-   * `GEMINI_API_KEY` *(Optional)*
-   * `ENVIRONMENT` (Set to `"production"` to enable strict validation checks, or `"development"` for local runs)
-   * `ALLOWED_ORIGINS` (Optional comma-separated list of CORS-allowed origins)
+   Required keys: `GROQ_API_KEY`, `TAVILY_API_KEY`, `E2B_API_KEY` (plus `DATABASE_URL`, `SUPABASE_URL`, `ALLOWED_ORIGINS` when `ENVIRONMENT=production`).
 
 3. **Customize Models (Optional)**:
-   By default, Hive routes all agents through Groq:
-   * Supervisor, Coder, and Writer -> `groq/openai/gpt-oss-120b`
-   * Researcher -> `groq/qwen/qwen3.8-27b`
-   * Critic -> `groq/openai/gpt-oss-20b`
-   
-   You can customize these mappings by overriding the following variables in `backend/.env`:
-   * `SUPERVISOR_MODEL` (e.g. `groq/openai/gpt-oss-120b`)
-   * `RESEARCHER_MODEL` (e.g. `groq/qwen/qwen3.8-27b`)
-   * `CODER_MODEL` (e.g. `groq/openai/gpt-oss-120b`)
-   * `WRITER_MODEL` (e.g. `groq/openai/gpt-oss-120b`)
-   * `CRITIC_MODEL` (e.g. `groq/openai/gpt-oss-20b`)
+   Default mappings in `backend/config.py`:
+   * `SUPERVISOR_MODEL=groq/openai/gpt-oss-120b`
+   * `RESEARCHER_MODEL=groq/qwen/qwen3.8-27b`
+   * `CODER_MODEL=groq/openai/gpt-oss-120b`
+   * `WRITER_MODEL=groq/openai/gpt-oss-120b`
+   * `CRITIC_MODEL=groq/openai/gpt-oss-20b`
 
 4. **Database Migrations**:
-   When using a PostgreSQL database (like Supabase) in development or production, apply the migrations before running:
+   When using PostgreSQL (e.g. Supabase), apply migrations before running:
    ```bash
    cd backend
-   # Set your DATABASE_URL in your terminal environment, then run:
    alembic upgrade head
    ```
-   *Note: For local development using SQLite, the tables are automatically initialized on startup.*
-
+   *(For local development using SQLite, tables are initialized automatically on startup.)*
 
 ---
 
-## 🚀 Running Locally
+## 🚀 Running Locally & Testing
 
-For quick development, Hive dynamically falls back to **SQLite** and in-memory checkpointing if no PostgreSQL/Redis URLs are supplied in the `.env` file.
-
-### 1. Run Backend Service
+### Backend Service
 ```bash
 cd backend
 python -m venv .venv
@@ -112,36 +126,25 @@ source .venv/bin/activate  # On Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 uvicorn api.main:app --reload --port 8000
 ```
-The backend API will run at `http://localhost:8000`.
 
-### 2. Run Frontend Dashboard
+### Frontend Dashboard
 ```bash
-cd ../frontend
+cd frontend
 npm install
 npm run dev
 ```
-The frontend console will run at `http://localhost:3000`.
 
----
+### Run Automated Tests
+```bash
+# Backend unit & security tests
+pytest backend/tests -v
 
-## 🐳 Running with Docker Compose
+# Frontend typecheck & production build
+cd frontend && npx tsc --noEmit && npm run build
+```
 
-To spin up the entire production-ready system locally (including Next.js frontend, FastAPI backend, and PostgreSQL database):
-
+### Docker Compose
 ```bash
 docker compose up --build
 ```
-This launches:
-- **Next.js Frontend** at `http://localhost:3000`
-- **FastAPI Backend** at `http://localhost:8000` (mapped to internal container port `7860` for Hugging Face Spaces compatibility)
-- **PostgreSQL Database** at `postgresql://localhost:5432`
-
----
-
-## 🤝 Human-in-the-Loop Steering
-Hive supports mid-run user interruptions. If an execution is running or looping, you can input a steer command from the UI (e.g., *"Also compare how they handle async execution"*). This immediately injects the feedback into the LangGraph state and instructs the Supervisor to rewrite the execution plan.
-
----
-
-## 🗳️ Feedback Collection
-Hive collects user feedback to improve routing decisions. Registered operators can rate agent outputs directly from the compiled report tab using the 👍 and 👎 action icons.
+Launches Next.js (`http://localhost:3000`), FastAPI (`http://localhost:8000`), and PostgreSQL (`localhost:5432`).

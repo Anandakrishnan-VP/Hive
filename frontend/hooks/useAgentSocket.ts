@@ -10,12 +10,20 @@ export interface AgentEvent {
   timestamp: string;
 }
 
+export interface TokenUsage {
+  input_tokens?: number;
+  output_tokens?: number;
+  total_tokens?: number;
+  estimated_cost_usd?: number;
+}
+
 export function useAgentSocket() {
   const [status, setStatus] = useState<"idle" | "running" | "complete" | "error" | "cancelled">("idle");
   const [currentAgent, setCurrentAgent] = useState<string | null>(null);
   const [events, setEvents] = useState<AgentEvent[]>([]);
   const [finalOutput, setFinalOutput] = useState<string>("");
   const [stepCount, setStepCount] = useState<number>(0);
+  const [tokenUsage, setTokenUsage] = useState<TokenUsage | null>(null);
   
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null);
@@ -39,6 +47,7 @@ export function useAgentSocket() {
     setEvents([]);
     setFinalOutput("");
     setStepCount(0);
+    setTokenUsage(null);
     setCurrentAgent("supervisor");
 
     const wsBase = process.env.NEXT_PUBLIC_WS_URL || "ws://localhost:8000";
@@ -75,6 +84,9 @@ export function useAgentSocket() {
             setCurrentAgent(null);
             if (payload.data?.final_output) {
               setFinalOutput(payload.data.final_output);
+            }
+            if (payload.data?.token_usage) {
+              setTokenUsage(payload.data.token_usage);
             }
             disconnect();
             break;
@@ -113,6 +125,7 @@ export function useAgentSocket() {
     setEvents([]);
     setFinalOutput("");
     setStepCount(0);
+    setTokenUsage(null);
   }, [disconnect]);
 
   // Cleanup on unmount
@@ -133,6 +146,7 @@ export function useAgentSocket() {
     setFinalOutput,
     stepCount,
     setStepCount,
+    tokenUsage,
     connect,
     disconnect,
     reset,

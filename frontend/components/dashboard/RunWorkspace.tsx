@@ -9,6 +9,7 @@ import {
   ThumbsUp,
   ThumbsDown,
   RotateCw,
+  Download,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -16,7 +17,7 @@ import { AgentGraph } from "@/components/AgentGraph";
 import { AgentTerminal } from "@/components/AgentTerminal";
 import { MarkdownOutput } from "@/components/MarkdownOutput";
 import { HumanInterrupt } from "@/components/HumanInterrupt";
-import { AgentEvent } from "@/hooks/useAgentSocket";
+import { AgentEvent, TokenUsage } from "@/hooks/useAgentSocket";
 import { DBRun } from "@/types/run";
 
 interface RunWorkspaceProps {
@@ -29,6 +30,7 @@ interface RunWorkspaceProps {
   currentAgent: string | null;
   events: AgentEvent[];
   finalOutput: string;
+  tokenUsage?: TokenUsage | null;
   onTabChange: (tab: "terminal" | "draft") => void;
   onCancelRun: () => void;
   onVote: (rating: "up" | "down") => void;
@@ -48,6 +50,7 @@ export function RunWorkspace({
   currentAgent,
   events,
   finalOutput,
+  tokenUsage,
   onTabChange,
   onCancelRun,
   onVote,
@@ -146,22 +149,58 @@ export function RunWorkspace({
                 <MarkdownOutput content={finalOutput} className="h-full" />
               </div>
 
-              {(selectedRun?.status === "complete" || socketStatus === "complete") && (
+              {(selectedRun?.status === "complete" || socketStatus === "complete") && (() => {
+                const costUsd = tokenUsage?.estimated_cost_usd ?? selectedRun?.token_cost_usd ?? 0;
+                const totalTokens = tokenUsage?.total_tokens ?? 0;
+                const reportText = finalOutput || selectedRun?.final_output || "";
+
+                const handleDownloadMarkdown = () => {
+                  onPlayClick();
+                  const blob = new Blob([reportText], { type: "text/markdown;charset=utf-8" });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement("a");
+                  a.href = url;
+                  a.download = `hive-report-${selectedRunId.slice(0, 8)}.md`;
+                  document.body.appendChild(a);
+                  a.click();
+                  document.body.removeChild(a);
+                  URL.revokeObjectURL(url);
+                  toast.success("Downloaded report as Markdown");
+                };
+
+                return (
                 <div className="mt-4 p-3 bg-slate-900/40 border border-slate-350 dark:border-slate-900 rounded-xl flex items-center justify-between font-mono text-[10px] backdrop-blur-md shrink-0">
-                  <span className="text-slate-700 dark:text-slate-400 font-bold uppercase tracking-wider">
-                    Feedback & Actions
-                  </span>
+                  <div className="flex items-center gap-2.5">
+                    <span className="text-slate-700 dark:text-slate-400 font-bold uppercase tracking-wider">
+                      Feedback & Actions
+                    </span>
+                    {(totalTokens > 0 || costUsd > 0) && (
+                      <span className="px-2 py-0.5 rounded bg-kiwi/10 border border-kiwi/20 text-kiwi text-[9px] font-mono">
+                        {totalTokens > 0 ? `${totalTokens.toLocaleString()} TOKENS` : ""}
+                        {totalTokens > 0 && costUsd > 0 ? " · " : ""}
+                        {costUsd > 0 ? `~$${costUsd.toFixed(4)}` : ""}
+                      </span>
+                    )}
+                  </div>
                   <div className="flex items-center gap-2">
                     <button
                       onClick={() => {
                         onPlayClick();
-                        navigator.clipboard.writeText(finalOutput || selectedRun?.final_output || "");
+                        navigator.clipboard.writeText(reportText);
                         toast.success("Copied report to clipboard");
                       }}
                       className="h-8 w-8 rounded-lg bg-slate-200/50 dark:bg-black/35 border border-slate-300 dark:border-slate-800 hover:border-slate-400 dark:hover:border-slate-700 text-slate-750 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition flex items-center justify-center"
                       title="Copy Report"
                     >
                       <Copy className="w-4 h-4" />
+                    </button>
+
+                    <button
+                      onClick={handleDownloadMarkdown}
+                      className="h-8 w-8 rounded-lg bg-slate-200/50 dark:bg-black/35 border border-slate-300 dark:border-slate-800 hover:border-slate-400 dark:hover:border-slate-700 text-slate-750 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition flex items-center justify-center"
+                      title="Download Markdown"
+                    >
+                      <Download className="w-4 h-4" />
                     </button>
 
                     {!isGuest && (
@@ -204,7 +243,8 @@ export function RunWorkspace({
                     </button>
                   </div>
                 </div>
-              )}
+                );
+              })()}
             </div>
           )}
         </div>

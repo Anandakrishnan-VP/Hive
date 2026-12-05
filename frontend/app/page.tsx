@@ -217,6 +217,8 @@ export default function MainPage() {
                         : "complete",
                 step_count: socket.stepCount,
                 final_output: socket.finalOutput || r.final_output,
+                token_cost_usd:
+                  socket.tokenUsage?.estimated_cost_usd ?? r.token_cost_usd,
               }
             : r
         )
@@ -520,6 +522,7 @@ export default function MainPage() {
               currentAgent={socket.currentAgent}
               events={socket.events}
               finalOutput={socket.finalOutput}
+              tokenUsage={socket.tokenUsage}
               onTabChange={setActiveTab}
               onCancelRun={handleCancelRun}
               onVote={handleVote}
@@ -558,7 +561,7 @@ export default function MainPage() {
               TERMS OF SERVICE
             </Link>
             <a
-              href="https://github.com"
+              href="https://github.com/Anandakrishnan-VP/Hive"
               target="_blank"
               rel="noopener noreferrer"
               className="hover:text-kiwi transition-colors"
