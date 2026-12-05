@@ -16,18 +16,24 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-level: '3.12'
           python-version: '3.12'
           cache: 'pip'
 
       - name: Install Dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r backend/requirements.txt
+          pip install -r backend/requirements.txt pytest
 
       - name: Verify Backend Compilation
         run: |
-          python -m py_compile backend/config.py backend/agents/state.py backend/tools/search.py backend/tools/code_exec.py backend/agents/supervisor.py backend/agents/researcher.py backend/agents/coder.py backend/agents/writer.py backend/agents/critic.py backend/graph/builder.py backend/api/main.py
+          python -m py_compile backend/config.py backend/llm.py backend/core/logging.py backend/schemas/agents.py backend/utils/parsing.py backend/agents/state.py backend/agents/feedback_store.py backend/tools/search.py backend/tools/code_exec.py backend/agents/supervisor.py backend/agents/researcher.py backend/agents/coder.py backend/agents/writer.py backend/agents/critic.py backend/graph/builder.py backend/api/auth.py backend/api/routes.py backend/api/main.py
+
+      - name: Run Backend Unit & Security Tests
+        env:
+          ENVIRONMENT: development
+          GROQ_API_KEY: test-groq-key
+        run: |
+          pytest backend/tests -v
 
   frontend-check:
     runs-on: ubuntu-latest

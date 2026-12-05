@@ -41,8 +41,9 @@ export function useAgentSocket() {
     setStepCount(0);
     setCurrentAgent("supervisor");
 
-    const wsUrl = `${process.env.NEXT_PUBLIC_WS_URL || "ws://localhost:8000"}/ws/${runId}${token ? `?token=${encodeURIComponent(token)}` : ""}`;
-    console.log(`Connecting to WebSocket: ${wsUrl}`);
+    const wsBase = process.env.NEXT_PUBLIC_WS_URL || "ws://localhost:8000";
+    const wsUrl = `${wsBase}/ws/${runId}${token ? `?token=${encodeURIComponent(token)}` : ""}`;
+    console.log(`Connecting to WebSocket: ${wsBase}/ws/${runId}`);
     
     const socket = new WebSocket(wsUrl);
     wsRef.current = socket;

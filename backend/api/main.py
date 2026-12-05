@@ -10,54 +10,58 @@ import traceback
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from sqlalchemy import text
 
 from backend.config import settings
+from backend.core.logging import get_logger
 from backend.db.models import init_db, TaskRun, SessionLocal
 from backend.api.routes import router, register_run_callback, active_run_tasks
 from backend.api.websocket import manager
 from backend.graph.builder import graph
-from backend.api.auth import verify_token
-from jose import jwt, JWTError
+from backend.api.auth import verify_token, get_client_ip, resolve_owner_id
+
+logger = get_logger("hive.api")
+
+
+def _utcnow_naive() -> datetime.datetime:
+    return datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Create DB tables on startup
     init_db()
-    print("Database tables initialized successfully.")
+    logger.info("Database tables initialized successfully.")
     yield
+
 
 app = FastAPI(title="Hive Multi-Agent System API", lifespan=lifespan)
 
 # Add CORS Middleware
-# In production, ALLOWED_ORIGINS should be a comma-separated list of allowed URLs
 allowed_origins_str = os.getenv("ALLOWED_ORIGINS", "")
 if allowed_origins_str:
     allowed_origins = [origin.strip() for origin in allowed_origins_str.split(",") if origin.strip()]
+    allow_credentials = "*" not in allowed_origins
 else:
-    # Fallback: allow all in development, restrict in production
     allowed_origins = ["*"] if settings.ENVIRONMENT != "production" else []
+    allow_credentials = False
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
-    allow_credentials=True,
+    allow_credentials=allow_credentials,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# Include routes
 app.include_router(router)
 
-from sqlalchemy import text
-from fastapi.responses import JSONResponse
 
 @app.get("/health")
 def health_check():
     health_status = {"status": "ok", "database": "unknown"}
+    db = SessionLocal()
     try:
-        db = SessionLocal()
-        # Execute a simple query to verify connection
         db.execute(text("SELECT 1"))
         health_status["database"] = "connected"
     except Exception as e:
@@ -68,13 +72,12 @@ def health_check():
         db.close()
     return health_status
 
-# WebSocket Endpoint
+
 @app.websocket("/ws/{run_id}")
 async def websocket_endpoint(websocket: WebSocket, run_id: str):
-    # 1. Authenticate WebSocket via token query parameter
     token = websocket.query_params.get("token")
     user_id = "local_dev_user"
-    
+
     if settings.SUPABASE_URL or settings.SUPABASE_JWT_SECRET:
         if not token:
             await websocket.accept()
@@ -89,11 +92,24 @@ async def websocket_endpoint(websocket: WebSocket, run_id: str):
             await websocket.close(code=4003)
             return
 
-    # 2. Check that the run exists and belongs to this user
+    client_ip = get_client_ip(websocket.headers, websocket.client.host if websocket.client else "unknown")
+    owner_id = resolve_owner_id(user_id, client_ip)
+
     db = SessionLocal()
     try:
         db_run = db.query(TaskRun).filter(TaskRun.id == run_id).first()
-        if db_run and db_run.user_id and db_run.user_id != user_id:
+        if not db_run:
+            await websocket.accept()
+            await websocket.send_json({"type": "error", "data": {"message": "Not found: Unknown run_id"}})
+            await websocket.close(code=4004)
+            return
+
+        is_allowed = (db_run.user_id == owner_id) or (
+            db_run.user_id is None
+            and settings.ENVIRONMENT != "production"
+            and user_id != "guest_user"
+        )
+        if not is_allowed:
             await websocket.accept()
             await websocket.send_json({"type": "error", "data": {"message": "Forbidden: You do not own this run"}})
             await websocket.close(code=4003)
@@ -102,8 +118,7 @@ async def websocket_endpoint(websocket: WebSocket, run_id: str):
         db.close()
 
     await manager.connect(run_id, websocket)
-    
-    # Task to keep connection alive with ping every 30s
+
     async def keep_alive():
         try:
             while True:
@@ -113,12 +128,10 @@ async def websocket_endpoint(websocket: WebSocket, run_id: str):
             pass
 
     keep_alive_task = asyncio.create_task(keep_alive())
-    
+
     try:
         while True:
-            # Keep receiving messages to detect disconnects
-            data = await websocket.receive_text()
-            # If clients send messages, we can process them here if needed
+            await websocket.receive_text()
     except WebSocketDisconnect:
         manager.disconnect(run_id, websocket)
     finally:
@@ -137,47 +150,46 @@ async def run_graph_task(run_id: str, task: str):
         "error_log": [],
         "final_output": "",
         "run_id": run_id,
-        "status": "running"
+        "status": "running",
+        "token_usage": {
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "total_tokens": 0,
+            "estimated_cost_usd": 0.0,
+        },
     }
-    
+
     config = {
         "configurable": {
             "thread_id": run_id
         }
     }
-    
+
     db = SessionLocal()
-    
+    last_delta_state = initial_state
+
     try:
-        # Register current task
         active_run_tasks[run_id] = asyncio.current_task()
 
-        # Send initial start event
         await manager.send_event(run_id, {
             "type": "agent_start",
             "agent": "supervisor",
             "data": {"message": "Supervisor is preparing execution plan..."},
-            "step": 0
+            "step": 0,
         })
-        
-        last_delta_state = initial_state
-        
-        # Stream from LangGraph
+
         async for event in graph.astream(initial_state, config):
             for node_name, state_delta in event.items():
-                # Merge delta state
                 last_delta_state.update(state_delta)
                 step = last_delta_state.get("step_count", 0)
-                
-                # 1. Send agent_start event
+
                 await manager.send_event(run_id, {
                     "type": "agent_start",
                     "agent": node_name,
                     "data": {"message": f"Agent [{node_name}] started working."},
-                    "step": step
+                    "step": step,
                 })
-                
-                # 2. Extract tool calls that occurred in this step
+
                 tool_calls = state_delta.get("tool_calls", [])
                 for tc in tool_calls:
                     if tc.get("step") == step:
@@ -185,98 +197,94 @@ async def run_graph_task(run_id: str, task: str):
                         tool_name = tc_data.get("tool", "")
                         tool_args = tc_data.get("args", {})
                         tool_result = tc_data.get("result", "")
-                        
+
                         await manager.send_event(run_id, {
                             "type": "tool_call",
                             "agent": node_name,
                             "data": {"tool": tool_name, "args": tool_args},
-                            "step": step
+                            "step": step,
                         })
-                        
+
                         await manager.send_event(run_id, {
                             "type": "tool_result",
                             "agent": node_name,
                             "data": {"tool": tool_name, "result": tool_result},
-                            "step": step
+                            "step": step,
                         })
-                
-                # 3. Send agent_end event with the output
+
                 agent_outputs = state_delta.get("agent_outputs", {})
                 agent_output = agent_outputs.get(node_name, "")
-                
+
                 await manager.send_event(run_id, {
                     "type": "agent_end",
                     "agent": node_name,
                     "data": {"output": agent_output},
-                    "step": step
+                    "step": step,
                 })
-                
-        # Retrieve final draft from writer
+
         final_output = last_delta_state.get("agent_outputs", {}).get("writer", "")
         if not final_output:
             final_output = last_delta_state.get("agent_outputs", {}).get("researcher", "Execution finished.")
 
-        # Update DB run
+        token_usage = last_delta_state.get("token_usage") or {}
+        cost_usd = float(token_usage.get("estimated_cost_usd", 0.0))
+
         db_run = db.query(TaskRun).filter(TaskRun.id == run_id).first()
         if db_run:
             db_run.status = "complete"
             db_run.final_output = final_output
             db_run.step_count = last_delta_state.get("step_count", 0)
-            db_run.completed_at = datetime.datetime.utcnow()
-            # If LangSmith trace is active, save a simulated trace URL
+            db_run.token_cost_usd = cost_usd
+            db_run.completed_at = _utcnow_naive()
             if settings.LANGSMITH_API_KEY:
                 db_run.trace_url = f"https://smith.langchain.com/projects/p/{settings.LANGSMITH_PROJECT}"
             db.commit()
-            
-        # Send final complete WS event
+
         await manager.send_event(run_id, {
             "type": "complete",
             "agent": "supervisor",
             "data": {
                 "final_output": final_output,
-                "step_count": last_delta_state.get("step_count", 0)
+                "step_count": last_delta_state.get("step_count", 0),
+                "token_usage": token_usage,
             },
-            "step": last_delta_state.get("step_count", 0)
+            "step": last_delta_state.get("step_count", 0),
         })
-        
+
     except asyncio.CancelledError:
-        print(f"Task run {run_id} cancelled by operator.")
-        # Update DB run
+        logger.info("Task run %s cancelled by operator.", run_id)
         db_run = db.query(TaskRun).filter(TaskRun.id == run_id).first()
         if db_run:
             db_run.status = "cancelled"
-            db_run.completed_at = datetime.datetime.utcnow()
+            db_run.completed_at = _utcnow_naive()
             db.commit()
-            
-        # Send cancelled WS event
+
         await manager.send_event(run_id, {
             "type": "cancelled",
             "agent": "supervisor",
             "data": {"message": "Execution cancelled by operator"},
-            "step": last_delta_state.get("step_count", 0) if 'last_delta_state' in locals() else 0
+            "step": last_delta_state.get("step_count", 0),
         })
         raise
     except Exception as e:
-        print(f"Error in background graph run {run_id}: {str(e)}")
+        logger.error("Error in background graph run %s: %s", run_id, str(e))
         traceback.print_exc()
-        
-        # Update DB with error status
+
         db_run = db.query(TaskRun).filter(TaskRun.id == run_id).first()
         if db_run:
             db_run.status = "error"
-            db_run.completed_at = datetime.datetime.utcnow()
+            db_run.completed_at = _utcnow_naive()
             db.commit()
-            
-        # Send error WS event
+
         await manager.send_event(run_id, {
             "type": "error",
             "agent": "supervisor",
             "data": {"message": f"Execution failed: {str(e)}"},
-            "step": last_delta_state.get("step_count", 0) if 'last_delta_state' in locals() else 0
+            "step": last_delta_state.get("step_count", 0),
         })
     finally:
         active_run_tasks.pop(run_id, None)
         db.close()
 
-# Register the background execution task in routes
+
 register_run_callback(run_graph_task)
