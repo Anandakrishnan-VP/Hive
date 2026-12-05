@@ -5,21 +5,33 @@ from backend.tools.search import web_search
 from backend.llm import get_llm
 from langchain_core.messages import SystemMessage, HumanMessage, ToolMessage
 
+def _compact_older_tool_messages(messages: list, max_total_chars: int = 14000) -> None:
+    """Compresses older ToolMessages in place only when total context approaches TPM limits."""
+    total_chars = sum(len(str(getattr(m, "content", ""))) for m in messages)
+    if total_chars <= max_total_chars:
+        return
+
+    # Find indices of ToolMessages except the most recent one(s)
+    tool_indices = [i for i, m in enumerate(messages) if isinstance(m, ToolMessage)]
+    for idx in tool_indices[:-1]:
+        content = str(messages[idx].content)
+        if len(content) > 900:
+            messages[idx].content = content[:900] + "\n...[older search details trimmed for context budget]"
+
+
 def researcher(state: AgentState) -> dict:
     """Researcher agent that searches the web to answer research queries and updates state."""
     try:
-        # Initialize model dynamically
+        # Initialize model dynamically with tool-safe fallback chain
         llm = get_llm(agent_name="researcher", temperature=0.2)
-        
-        # Bind the web search tool to the model
-        llm_with_tools = llm.bind_tools([web_search])
+        llm_with_tools = get_llm(agent_name="researcher", temperature=0.2, tools=[web_search])
         
         system_prompt = (
             "You are a research specialist. Given a task, use web_search to find accurate, "
             "up-to-date information. Return a structured JSON with:\n"
             "{\n"
             "  \"findings\": [...],\n"
-            "  \"sources\": [...],\n"
+            "  \"sources\": [\"https://... (exact URLs from web_search results)\"],\n"
             "  \"confidence\": 0.0-1.0\n"
             "}\n"
             "Ensure you output ONLY a valid JSON object. Do not include markdown code block formatting (like ```json) in your final response if possible, or make sure the text contains just the JSON object."
@@ -37,8 +49,9 @@ def researcher(state: AgentState) -> dict:
         
         step_tool_calls = []
         
-        # Run the agent loop (max 5 tool calls)
-        for _ in range(5):
+        # Run the agent loop (max 3 tool rounds to balance depth and token budget)
+        for _ in range(3):
+            _compact_older_tool_messages(messages)
             response = llm_with_tools.invoke(messages)
             messages.append(response)
             
@@ -73,6 +86,7 @@ def researcher(state: AgentState) -> dict:
                 
         # If the last message is a ToolMessage, invoke the model one final time to synthesize the final response
         if messages and isinstance(messages[-1], ToolMessage):
+            _compact_older_tool_messages(messages)
             messages.append(HumanMessage(content=
                 "You have executed the tools. Now, synthesize the results and return the final JSON response "
                 "in the required format (with findings, sources, confidence keys). Do not call any more tools."

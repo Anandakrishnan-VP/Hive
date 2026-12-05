@@ -19,14 +19,26 @@ def web_search(query: str) -> str:
     try:
         from tavily import TavilyClient
         client = TavilyClient(api_key=api_key)
-        response = client.search(query=query, max_results=5)
+        response = client.search(query=query, max_results=4, include_answer=True)
         
         results = []
+        answer = (response.get("answer") or "").strip()
+        if answer:
+            results.append({
+                "title": "Synthesized Answer",
+                "url": "",
+                "content": answer[:900],
+                "score": 1.0
+            })
+
         for r in response.get("results", []):
+            content = (r.get("content", "") or "").strip()
+            if len(content) > 900:
+                content = content[:900].rsplit(" ", 1)[0] + "..."
             results.append({
                 "title": r.get("title", ""),
                 "url": r.get("url", ""),
-                "content": r.get("content", ""),
+                "content": content,
                 "score": r.get("score", 0.0)
             })
         return json.dumps(results)

@@ -8,11 +8,9 @@ from langchain_core.messages import SystemMessage, HumanMessage, ToolMessage
 def coder(state: AgentState) -> dict:
     """Coder agent that writes and executes Python code inside E2B sandbox to complete the task."""
     try:
-        # Initialize model dynamically
+        # Initialize model dynamically with tool-safe fallback chain
         llm = get_llm(agent_name="coder", temperature=0.2)
-        
-        # Bind execute_python tool
-        llm_with_tools = llm.bind_tools([execute_python])
+        llm_with_tools = get_llm(agent_name="coder", temperature=0.2, tools=[execute_python])
         
         system_prompt = (
             "You are a software engineer. Write clean, working Python code for the given task. "
@@ -72,8 +70,9 @@ def coder(state: AgentState) -> dict:
                     "step": state.get("step_count", 0) + 1
                 })
                 
-                # Append tool result
-                messages.append(ToolMessage(content=result, tool_call_id=tool_id))
+                # Append tool result (bounded to prevent oversized context errors)
+                bounded_result = result if len(result) <= 4000 else result[:4000] + "\n...[output truncated]"
+                messages.append(ToolMessage(content=bounded_result, tool_call_id=tool_id))
                 
         # If the last message is a ToolMessage, invoke the model one final time to synthesize the final response
         if messages and isinstance(messages[-1], ToolMessage):
